@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.1
+- Fixed response extraction after claude.ai removed `.font-claude-response`: extract-response.js now anchors first on `[data-testid="assistant-message"]` (the last one after the last user-message) and reads its `[data-perf-reply-text]` blocks → `.standard-markdown` → legacy `.font-claude-response`. Previously it fell through to the sibling path and returned noisy text (sr-only "Claude 응답:" heading, duplicated body, timestamp)
+- SKILL.md/SKILL.ko.md: new "Measuring response length" section shared by the health and stability checks. The old wording ("extract-response.js traversal pattern") led to length checks keyed on the vanished class that always read 0, which the TIMEOUT rules treat as "claude.ai error → resend". Now: confirm with extract-response.js before resending on len 0
+- send.js: editor-state registration wait — polls tiptap/ProseMirror state until the text lands (max 1.5s) before clicking send; returns `TEXT_NOT_REGISTERED` if it never does. Fixes text being dropped (file-only send) when an attachment had already enabled the send button
+- send.js: post-click confirmation — returns `TEXT_LEFT_IN_INPUT` if the input still holds the text after 3s (do not blindly retry: the files may already have gone out)
+- send.js: attachment-name diagnostics no longer misread the model picker label (e.g. `"Fable 5.2"`) as a file — the extension must contain a letter
+- Verified Selectors table: updated response body / stop button rows; added input registration, input field and attachment name rows
+
 ## 1.9.0
 - New command `/ask-claude-web:localize-en` — reverses `localize-ko`: restores English docs/scripts from the `.en.md`/`.en.mjs` backups, then removes those backups to return the plugin to its pristine English state. No-op when already English. The plugin language can now be toggled both ways (`localize-ko` ↔ `localize-en`).
 

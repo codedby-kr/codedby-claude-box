@@ -76,13 +76,15 @@ send.js를 `__EXPECTED_ATTACHMENTS__` = 0으로 실행. 아래 "send.js 실행" 
 - { sent: false, error: 'MISSING_ATTACHMENTS' } → 파일 다시 붙여넣기 후 재시도
 - { sent: false, error: 'SEND_BTN_NOT_FOUND' } → L2 정규식 폴백도 실패; "고장 대응" 절 참조 (반환된 `buttons` 목록이 진단 자료)
 - { error: 'INPUT_NOT_FOUND' } → L2 폴백도 실패; "고장 대응" 절 참조
+- { sent: false, error: 'TEXT_NOT_REGISTERED' } → 에디터 상태에 글이 안 들어감, 아무것도 전송 안 됨. send.js 재시도 (반복되면 "고장 대응")
+- { sent: false, error: 'TEXT_LEFT_IN_INPUT' } → 클릭 후에도 입력창에 글이 남음. **바로 재시도 금지** — 파일만 전송됐을 수 있다(응답 추출 시 이전 응답이 나오는 원인). 대화에서 마지막 전송 내용을 확인한 뒤 판단
 
 ### 전송 확인 — 건강 체크 (단일 async evaluate_script)
 
 - 2초 대기 후 3가지를 한번에 확인:
   1. 입력창 비어있는지 (textContent.length < 5)
   2. 스트리밍 시작됐는지 (stop 버튼: aria-label "Stop Response", "응답 중단", "Stop response")
-  3. 응답 나타나는지 (extract-response.js와 같은 방식으로 응답 길이 확인)
+  3. 응답 나타나는지 (응답 길이 — 아래 "응답 길이 측정" 참조)
 - 반환: { inputEmpty, inputTextLen, isStreaming, responseLen }
 - 판정:
   - 입력창 비어있음 + 스트리밍 중 → 전송 성공, 응답 대기로 진행
@@ -99,7 +101,7 @@ DONE → 안정성 체크로 진행.
 
 TIMEOUT → **반드시 안정성 체크를 먼저 실행** 후 판단:
 - stable + len > 0 → 응답 완료, 추출 진행
-- len 0 → claude.ai 오류, 메시지 재전송
+- len 0 → extract-response.js로 확인 후에도 응답 없으면 claude.ai 오류, 메시지 재전송
 - !stable + len > 0 → 생성 중 확인됨 (claude.ai의 컨텍스트 압축 중일 수 있음 — 정상 동작, 대기 연장). wait-streaming.js 1회 재시도 (+5분):
   → DONE → 안정성 체크로 진행
   → TIMEOUT → **반드시 안정성 체크를 다시 실행**:
@@ -117,10 +119,16 @@ wait-streaming.js가 에러를 반환하면 — 수동 폴링 (evaluate_script):
 
 ### 응답 완료 확인 — 안정성 체크 (단일 async evaluate_script)
 
-- extract-response.js와 같은 방식으로 응답 텍스트 길이를 2회 측정 (3초 간격)
+- 응답 텍스트 길이를 2회 측정 (3초 간격, 아래 "응답 길이 측정")
 - 두 번의 길이가 동일하고 0보다 크면 완료
 - 반환: { len1, len2, stable: len1 === len2 && len1 > 0 }
 - stable: false → 반복 (최대 3회), 이후에도 불안정하면 추출 시도
+
+### 응답 길이 측정 (건강 체크·안정성 체크 공용)
+
+- 마지막 `[data-testid="user-message"]` **뒤**의 마지막 `[data-testid="assistant-message"]` 안의 `[data-perf-reply-text]` 텍스트 길이 합 (없으면 `.standard-markdown`)
+- 앵커를 직접 하드코딩하지 말고 extract-response.js의 L0 경로와 같은 셀렉터를 쓸 것
+- **len 0이 계속되면 재전송 전에 extract-response.js를 한 번 실행해 확인** — 측정 셀렉터만 깨지고 응답은 정상 도착한 경우가 있다(2026-11-29: `.font-claude-response` 소멸로 길이 측정이 항상 0)
 
 ## 응답 읽기
 
@@ -240,7 +248,7 @@ After your review, end your response with exactly one of:
 
 ## 견고성 & 셀렉터 해석
 
-스크립트는 UI 요소를 **L1(정확 aria-label) → L2(양국어 정규식)** 순으로 해석한다. 단일 하드코딩 문자열을 쓰지 않는다. 이로써 라벨 변경, 동적 접미사(예: `"<ts>_<파일>.png 제거"`), EN/KR 언어를 코드 수정 없이 흡수한다. 우선순위: 안정 앵커(`data-testid`, ARIA role/heading, live-region status) > aria-label/텍스트 정규식 > 구조적 위치. 빌드 생성 CSS 클래스는 단독 의존 금지(`.font-claude-response`는 *우선* 경로일 뿐 폴백 있음).
+스크립트는 UI 요소를 **L1(정확 aria-label) → L2(양국어 정규식)** 순으로 해석한다. 단일 하드코딩 문자열을 쓰지 않는다. 이로써 라벨 변경, 동적 접미사(예: `"<ts>_<파일>.png 제거"`), EN/KR 언어를 코드 수정 없이 흡수한다. 우선순위: 안정 앵커(`data-testid`, ARIA role/heading, live-region status) > aria-label/텍스트 정규식 > 구조적 위치. 빌드 생성 CSS 클래스는 단독 의존 금지 — 실제로 `.font-claude-response`가 2026-11에 소멸했고, 응답 본문은 `data-testid="assistant-message"` 앵커로 옮겼다.
 
 스크립트가 쓰는 정규식 (한 패턴이 두 언어 모두 커버):
 - Stop 버튼: `/(중단|중지|stop\s*response)/i`
@@ -253,11 +261,14 @@ After your review, end your response with exactly one of:
 
 | 구성 요소 | 해석 방식 | 검증일 | 비고 |
 |-----------|----------|--------|------|
-| Stop 버튼 | 위 정규식; L1 정확 `"응답 중단"`/`"Stop response"` | 2026-06-25 | `[data-is-streaming="true"]`도 사용 |
+| Stop 버튼 | 위 정규식; L1 정확 `"응답 중단"`/`"Stop response"` | 2026-06-25 | `[data-is-streaming="true"]`도 사용 (2026-11-29: assistant-message 요소에 붙음) |
 | 파일 삭제 | 위 정규식(접미사) | 2026-06-25 | `"<ts>_<파일> 제거"` 동적 라벨 대응 |
 | 전송 버튼 | 위 정규식; L1 정확 `"메시지 보내기"`/`"Send Message"` | 2026-06-25 | 존재+활성화까지 폴링 (React 렌더 레이스) |
-| 응답 본문 | `.font-claude-response`(우선) → 마지막 user-message의 콘텐츠 보유 형제 → 구조(L3) | 2026-06-25 | sr-only "Claude 응답:" 헤딩 없는 깨끗한 텍스트 |
-| 사용자 앵커 | `[data-testid="user-message"]` | 2026-06-25 | 추출 앵커 — 가장 치명적 의존성 |
+| 응답 본문 | L0: 마지막 user-message 뒤 `[data-testid="assistant-message"]` 안의 `[data-perf-reply-text]` → `.standard-markdown` → `.font-claude-response`(구버전) / L1+L2: 마지막 user-message의 콘텐츠 보유 형제 → 구조(L3) | 2026-11-29 | 블록 여러 개면 이어 붙임. sr-only "Claude 응답:" 헤딩·타임스탬프 없는 깨끗한 텍스트. `.font-claude-response`는 2026-11 소멸 |
+| 사용자 앵커 | `[data-testid="user-message"]` | 2026-06-25 | 추출 앵커 — 가장 치명적 의존성. 파일만 담긴 메시지는 이 요소를 만들지 않음 |
+| 입력 반영 확인 | `el.editor.state.doc.textContent`(tiptap) → `el.pmViewDesc.node` | 2026-10-06 | insertText 직후 동기 시점엔 미반영(마이크로태스크 후 반영). 첨부 시 전송 버튼이 이미 활성이라 이 대기 없으면 글 누락 |
+| 입력창 | `[data-placeholder]`는 빈 입력창에만 붙음 → 글이 있으면 `fieldset [contenteditable="true"]` 폴백 | 2026-10-06 | |
+| 첨부 파일명 (진단용) | 삭제 버튼 aria-label + fieldset 리프 텍스트, 확장자에 영문자 필수 | 2026-11-29 | 모델 선택기 `"Fable 5.2"`가 파일명으로 오탐되던 문제 배제 |
 
 ## 고장 대응 (L2 폴백으로도 안 될 때)
 
@@ -278,5 +289,6 @@ claude.ai의 DOM 구조는 사용 도중 바뀌지 않는다(SPA 번들이 페�
 |------|------|
 | chrome-devtools MCP disconnected | `/mcp`에서 chrome-devtools 선택 후 재연결 |
 | 입력 필드를 못 찾음 | claude.ai UI 업데이트됨 — `evaluate_script`로 `[contenteditable="true"]` 탐색 |
-| 응답을 못 읽음 | `[data-testid="user-message"]` 셀렉터 변경됨 — `evaluate_script`로 DOM 재탐색 |
+| 응답을 못 읽음 | `[data-testid="user-message"]`/`[data-testid="assistant-message"]` 셀렉터 변경됨 — `evaluate_script`로 DOM 재탐색 |
+| 응답이 왔는데 길이가 0 | 길이 측정 셀렉터 고장 — extract-response.js로 확인 후 "응답 길이 측정" 셀렉터 점검 |
 | "Server running at: starting…" | MCP 클라이언트(Claude Code)가 도구를 호출해야 서버가 시작됨 |
