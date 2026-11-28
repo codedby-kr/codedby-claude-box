@@ -17,8 +17,22 @@
     return false;
   };
 
+  // ── L0: data-testid 앵커 (2026-11-29 확인 — .font-claude-response 클래스 소멸 후의 현행 구조) ──
+  // 마지막 user-message *뒤*의 마지막 assistant-message(이전 턴 응답 오선택 방지).
+  // 본문 = [data-perf-reply-text] 블록들(sr-only "Claude 응답:" 헤딩·타임스탬프 미포함) → .standard-markdown 폴백.
+  // 도구 사용 등으로 텍스트 블록이 여러 개일 수 있어 전부 이어 붙인다.
+  const ams = [...document.querySelectorAll('[data-testid="assistant-message"]')]
+    .filter(a => lastUserMsg.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const am = ams[ams.length - 1];
+  if (am) {
+    for (const sel of ['[data-perf-reply-text]', '.standard-markdown', '.font-claude-response']) {
+      const parts = [...am.querySelectorAll(sel)].map(e => e.innerText.trim()).filter(Boolean);
+      if (parts.length) return parts.join('\n\n');
+    }
+  }
+
   // ── L1+L2: 마지막 user-message에서 조상을 올라가며 각 nextElementSibling 검사 ──
-  // .font-claude-response(정규 응답 컨테이너, sr-only "Claude 응답:" 헤딩 중복 없는 깨끗한 본문) 우선.
+  // .font-claude-response(구 응답 컨테이너, 2026-11 소멸 확인) 우선 — 구버전 DOM 호환용으로 유지.
   let current = lastUserMsg;
   for (let depth = 0; depth < 12; depth++) {
     const parent = current.parentElement;

@@ -76,13 +76,15 @@ Handle results:
 - { sent: false, error: 'MISSING_ATTACHMENTS' } → re-paste files, then retry
 - { sent: false, error: 'SEND_BTN_NOT_FOUND' } → L2 regex fallback also failed; see "Self-heal on Unrecoverable Break" (the returned `buttons` list is the diagnostic)
 - { error: 'INPUT_NOT_FOUND' } → L2 fallback also failed; see "Self-heal on Unrecoverable Break"
+- { sent: false, error: 'TEXT_NOT_REGISTERED' } → editor state never picked up the text; nothing was sent. Retry send.js (if it repeats, see "Self-heal on Unrecoverable Break")
+- { sent: false, error: 'TEXT_LEFT_IN_INPUT' } → text still in the input after clicking send. **Do not retry immediately** — the files may have gone out without the text (this is what makes extraction return a stale response). Check the last sent message in the conversation first, then decide
 
 ### Send confirmation — health check (single async evaluate_script)
 
 - Wait 2s internally, then check 3 indicators in one call:
   1. Input field empty? (textContent.length < 5)
   2. Streaming started? (stop button: aria-label "Stop Response", "응답 중단", "Stop response")
-  3. Response appearing? (get response length using extract-response.js traversal pattern)
+  3. Response appearing? (response length — see "Measuring response length" below)
 - Return: { inputEmpty, inputTextLen, isStreaming, responseLen }
 - Verdict:
   - inputEmpty + isStreaming → sent OK, proceed to streaming wait
@@ -99,7 +101,7 @@ DONE → proceed to stability check.
 
 TIMEOUT → **always run stability check first**, then decide:
 - stable + len > 0 → response complete, proceed to extraction
-- len 0 → claude.ai error, resend the message
+- len 0 → if extract-response.js also finds no response, claude.ai error, resend the message
 - !stable + len > 0 → confirmed still generating (may be compacting — normal, extend wait). Retry wait-streaming.js once (+5min):
   → DONE → proceed to stability check
   → TIMEOUT → **always run stability check again**:
@@ -117,10 +119,16 @@ If wait-streaming.js returns an error — manual polling (evaluate_script):
 
 ### Response complete — stability check (single async evaluate_script)
 
-- Measure response text length twice (3s apart) using extract-response.js traversal pattern
+- Measure response text length twice (3s apart, see "Measuring response length")
 - Equal lengths and > 0 → complete
 - Return: { len1, len2, stable: len1 === len2 && len1 > 0 }
 - stable: false → repeat (max 3), then attempt extraction anyway
+
+### Measuring response length (shared by health check and stability check)
+
+- Sum of text lengths of `[data-perf-reply-text]` inside the last `[data-testid="assistant-message"]` that comes **after** the last `[data-testid="user-message"]` (fallback `.standard-markdown`)
+- Use the same selectors as extract-response.js's L0 path — do not invent another anchor
+- **If len stays 0, run extract-response.js once before resending** — the length selector alone may be broken while the response arrived fine (2026-11-29: `.font-claude-response` disappeared, so length always read 0)
 
 ## Read Response
 
@@ -240,7 +248,7 @@ After your review, end your response with exactly one of:
 
 ## Robustness & Selector Resolution
 
-Scripts resolve UI elements **L1 (exact aria-label) → L2 (bilingual regex)**, never a single hardcoded string. This tolerates label drift, dynamic suffixes (e.g. `"<ts>_<file>.png 제거"`), and EN/KR language with no code change. Preference order: stable anchors (`data-testid`, ARIA role/heading, live-region status) > regex on aria-label/text > structural position. Build-generated CSS classes are never the sole hook (`.font-claude-response` is a *preferred* path with fallback).
+Scripts resolve UI elements **L1 (exact aria-label) → L2 (bilingual regex)**, never a single hardcoded string. This tolerates label drift, dynamic suffixes (e.g. `"<ts>_<file>.png 제거"`), and EN/KR language with no code change. Preference order: stable anchors (`data-testid`, ARIA role/heading, live-region status) > regex on aria-label/text > structural position. Build-generated CSS classes are never the sole hook — `.font-claude-response` did in fact disappear in 2026-11, and the response body now anchors on `data-testid="assistant-message"`.
 
 Regex the scripts use (one pattern covers both languages):
 - Stop button: `/(중단|중지|stop\s*response)/i`
@@ -253,11 +261,14 @@ Regex the scripts use (one pattern covers both languages):
 
 | Component | Resolution | Verified | Notes |
 |-----------|-----------|----------|-------|
-| Stop button | regex above; L1 exact `"응답 중단"` / `"Stop response"` | 2026-06-25 | also `[data-is-streaming="true"]` |
+| Stop button | regex above; L1 exact `"응답 중단"` / `"Stop response"` | 2026-06-25 | also `[data-is-streaming="true"]` (2026-11-29: set on the assistant-message element) |
 | File remove | regex above (suffix) | 2026-06-25 | handles `"<ts>_<file> 제거"` dynamic label |
 | Send button | regex above; L1 exact `"메시지 보내기"` / `"Send Message"` | 2026-06-25 | poll until present **and** enabled (React render race) |
-| Response body | `.font-claude-response` (preferred) → content-bearing sibling of last user-message → structural (L3) | 2026-06-25 | clean text, no sr-only "Claude 응답:" heading |
-| User anchor | `[data-testid="user-message"]` | 2026-06-25 | extraction anchor — most critical dependency |
+| Response body | L0: `[data-perf-reply-text]` inside `[data-testid="assistant-message"]` after the last user-message → `.standard-markdown` → `.font-claude-response` (legacy) / L1+L2: content-bearing sibling of last user-message → structural (L3) | 2026-11-29 | multiple blocks are joined. Clean text, no sr-only "Claude 응답:" heading or timestamp. `.font-claude-response` gone since 2026-11 |
+| User anchor | `[data-testid="user-message"]` | 2026-06-25 | extraction anchor — most critical dependency. A files-only message does not create this element |
+| Input registration | `el.editor.state.doc.textContent` (tiptap) → `el.pmViewDesc.node` | 2026-10-06 | not reflected synchronously right after insertText (lands after a microtask). With an attachment the send button is already enabled, so without this wait the text gets dropped |
+| Input field | `[data-placeholder]` exists only on an empty input → once it has text, fall back to `fieldset [contenteditable="true"]` | 2026-10-06 | |
+| Attachment names (diagnostic) | remove-button aria-label + fieldset leaf text, extension must contain a letter | 2026-11-29 | excludes the model picker `"Fable 5.2"` being misread as a filename |
 
 ## Self-heal on Unrecoverable Break (L2 fallback also failed)
 
@@ -278,5 +289,6 @@ claude.ai's DOM structure does not change mid-session (the SPA bundle is fixed a
 |-------|----------|
 | chrome-devtools MCP disconnected | Reconnect in `/mcp` |
 | Input field not found | claude.ai UI updated — search `[contenteditable="true"]` via evaluate_script |
-| Cannot read response | `[data-testid="user-message"]` selector changed — re-explore DOM |
+| Cannot read response | `[data-testid="user-message"]` / `[data-testid="assistant-message"]` selector changed — re-explore DOM |
+| Response arrived but length reads 0 | length selector broken — confirm with extract-response.js, then check the "Measuring response length" selectors |
 | "Server running at: starting…" | MCP client (Claude Code) must invoke a tool for the server to start |
